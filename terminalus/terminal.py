@@ -1,10 +1,6 @@
 import errno
-import fcntl
 import os
-import pty
-import signal
-import struct
-import termios
+import sys
 
 from PySide6.QtCore import Qt, QSocketNotifier, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPalette, QTextCharFormat, QTextCursor
@@ -21,6 +17,16 @@ from pyte.screens import Screen
 
 from .config import Connection
 from .sshutil import ssh_argv, ssh_env
+
+_IS_WINDOWS = sys.platform == "win32"
+if _IS_WINDOWS:
+    from winpty import PtyProcess
+else:
+    import fcntl
+    import pty
+    import signal
+    import struct
+    import termios
 
 _BASIC_COLORS = [
     "#000000", "#cd0000", "#00cd00", "#cdcd00",
@@ -146,6 +152,7 @@ class TerminalWidget(QWidget):
         self._needs_rebuild = True
         self._stream = None
         self._fd = None
+        self._proc = None
         self._pid = None
         self._notifier = None
         self._cols = 80
@@ -175,6 +182,24 @@ class TerminalWidget(QWidget):
         env = ssh_env(self._conn)
         env["TERM"] = "xterm-256color"
         argv = ssh_argv(self._conn, tty=True)
+        if _IS_WINDOWS:
+            try:
+                proc = PtyProcess.spawn(
+                    argv, env=env, dimensions=(self._rows, self._cols)
+                )
+            except Exception as exc:  # noqa: BLE001
+                self.disconnected.emit(f"не удалось запустить ssh: {exc}")
+                return
+            self._proc = proc
+            self._fd = proc.fileno()
+            self._pid = proc.pid
+            self._make_screen(self._cols, self._rows)
+            self._notifier = QSocketNotifier(
+                self._fd, QSocketNotifier.Type.Read, self
+            )
+            self._notifier.activated.connect(self._on_readable)
+            self._schedule_render()
+            return
         try:
             pid, fd = pty.fork()
         except OSError as exc:
@@ -210,16 +235,29 @@ class TerminalWidget(QWidget):
     def _on_readable(self, _fd):
         if self._fd is None:
             return
-        try:
-            data = os.read(self._fd, 65536)
-        except OSError as exc:
-            if exc.errno == errno.EAGAIN:
+        if _IS_WINDOWS:
+            try:
+                text = self._proc.read(65536)
+            except EOFError:
+                self._teardown("сервер закрыл соединение")
                 return
-            self._teardown("соединение закрыто")
-            return
-        if not data:
-            self._teardown("сервер закрыл соединение")
-            return
+            except Exception:  # noqa: BLE001
+                self._teardown("соединение закрыто")
+                return
+            if not text:
+                return
+            data = text.encode("utf-8")
+        else:
+            try:
+                data = os.read(self._fd, 65536)
+            except OSError as exc:
+                if exc.errno == errno.EAGAIN:
+                    return
+                self._teardown("соединение закрыто")
+                return
+            if not data:
+                self._teardown("сервер закрыл соединение")
+                return
         self._stream.feed(data)
         self._reset_caret()
         self._schedule_render()
@@ -265,6 +303,13 @@ class TerminalWidget(QWidget):
         self._needs_rebuild = True
 
     def _apply_winsize(self):
+        if _IS_WINDOWS:
+            if self._proc is not None:
+                try:
+                    self._proc.setwinsize(self._rows, self._cols)
+                except Exception:  # noqa: BLE001
+                    pass
+            return
         if self._fd is None:
             return
         packed = struct.pack("HHHH", self._rows, self._cols, 0, 0)
@@ -398,6 +443,12 @@ class TerminalWidget(QWidget):
     def _send(self, data: bytes):
         if self._fd is None:
             return
+        if _IS_WINDOWS:
+            try:
+                self._proc.write(data.decode("utf-8"))
+            except (EOFError, OSError):
+                self._teardown("соединение потеряно")
+            return
         try:
             os.write(self._fd, data)
         except OSError:
@@ -460,13 +511,21 @@ class TerminalWidget(QWidget):
             self._notifier.activated.disconnect()
             self._notifier.deleteLater()
             self._notifier = None
-        if fd is not None:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-        if pid is not None:
-            self._reap(pid, 0)
+        if _IS_WINDOWS:
+            proc, self._proc = self._proc, None
+            if proc is not None:
+                try:
+                    proc.close()
+                except Exception:  # noqa: BLE001
+                    pass
+        else:
+            if fd is not None:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+            if pid is not None:
+                self._reap(pid, 0)
         if reason:
             self.disconnected.emit(reason)
 

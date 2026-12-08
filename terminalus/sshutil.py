@@ -1,9 +1,14 @@
+import hashlib
 import os
 import subprocess
+import sys
+import tempfile
 
 from PySide6.QtCore import QThread, Signal
 
 from .config import Connection
+
+_IS_WINDOWS = sys.platform == "win32"
 
 _BASE_OPTS = [
     "-o", "StrictHostKeyChecking=accept-new",
@@ -17,9 +22,26 @@ def use_password(conn: Connection) -> bool:
     return conn.auth == "password" and bool(conn.password)
 
 
+def _win_askpass(conn: Connection) -> str:
+    """Per-connection SSH_ASKPASS script (Windows has no sshpass)."""
+    digest = hashlib.sha256(
+        f"{conn.target()}|{conn.port}|{conn.password}".encode("utf-8")
+    ).hexdigest()[:16]
+    directory = tempfile.gettempdir()
+    script = os.path.join(directory, f"terminalus-askpass-{digest}.cmd")
+    secret = os.path.join(directory, f"terminalus-passwd-{digest}.txt")
+    if not os.path.exists(secret):
+        with open(secret, "w", encoding="utf-8") as fh:
+            fh.write(conn.password)
+    if not os.path.exists(script):
+        with open(script, "w", encoding="utf-8") as fh:
+            fh.write(f'@type "{secret}"\n')
+    return script
+
+
 def ssh_argv(conn: Connection, *, tty: bool = False, batch: bool | None = None) -> list[str]:
     argv: list[str] = []
-    if use_password(conn):
+    if use_password(conn) and not _IS_WINDOWS:
         argv += ["sshpass", "-e"]
     argv += ["ssh"] + _BASE_OPTS
     if batch is None:
@@ -38,7 +60,7 @@ def ssh_argv(conn: Connection, *, tty: bool = False, batch: bool | None = None) 
 
 def scp_argv(conn: Connection) -> list[str]:
     argv: list[str] = []
-    if use_password(conn):
+    if use_password(conn) and not _IS_WINDOWS:
         argv += ["sshpass", "-e"]
     argv += ["scp", "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=8"]
     if conn.auth == "key" and conn.key:
@@ -51,7 +73,11 @@ def scp_argv(conn: Connection) -> list[str]:
 def ssh_env(conn: Connection) -> dict:
     env = dict(os.environ)
     if use_password(conn):
-        env["SSHPASS"] = conn.password
+        if _IS_WINDOWS:
+            env["SSH_ASKPASS"] = _win_askpass(conn)
+            env["SSH_ASKPASS_REQUIRE"] = "force"
+        else:
+            env["SSHPASS"] = conn.password
     return env
 
 
