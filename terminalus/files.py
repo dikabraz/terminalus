@@ -1,13 +1,15 @@
 import os
 import shlex
+import shutil
 import tempfile
 import time
 from datetime import datetime
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QMimeData, QUrl
 from PySide6.QtGui import QBrush, QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QDialog,
     QFileDialog,
     QHBoxLayout,
@@ -87,6 +89,17 @@ def _safe_local_name(name: str) -> str:
     return base
 
 
+class _RemoteTable(QTableWidget):
+    """Источник перетаскивания: при drag наружу скачивает объекты во временный каталог."""
+
+    def __init__(self, fm, parent=None):
+        super().__init__(0, 3, parent)
+        self._fm = fm
+
+    def mimeData(self, indexes):
+        return self._fm._drag_mime_data(indexes)
+
+
 class FileManagerWidget(QWidget):
     def __init__(self, conn: Connection, parent=None):
         super().__init__(parent)
@@ -95,6 +108,7 @@ class FileManagerWidget(QWidget):
         self._entries = []
         self._loaded = False
         self._pending_msg = ""
+        self._drag_tmp = None
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(4, 4, 4, 4)
@@ -116,7 +130,7 @@ class FileManagerWidget(QWidget):
         top.addWidget(self.refresh_btn)
         layout.addLayout(top)
 
-        self.table = QTableWidget(0, 3)
+        self.table = _RemoteTable(self)
         self.table.setHorizontalHeaderLabels(["Имя", "Размер", "Изменён"])
         self.table.setSelectionBehavior(
             QAbstractItemView.SelectionBehavior.SelectRows
@@ -124,7 +138,8 @@ class FileManagerWidget(QWidget):
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setAlternatingRowColors(True)
-        self.table.setDragDropMode(QAbstractItemView.DragDropMode.NoDragDrop)
+        self.table.setDragDropMode(QAbstractItemView.DragDropMode.DragOnly)
+        self.table.setDragEnabled(True)
         self.table.doubleClicked.connect(self._activate)
         header = self.table.horizontalHeader()
         for col in range(3):
@@ -158,6 +173,9 @@ class FileManagerWidget(QWidget):
         layout.addWidget(self.status_label)
 
         self.setAcceptDrops(True)
+        app = QApplication.instance()
+        if app is not None:
+            app.aboutToQuit.connect(self._cleanup_drag_tmp)
 
     def _mark_user_sized(self, *_args):
         self._user_sized = True
@@ -400,10 +418,14 @@ class FileManagerWidget(QWidget):
             event.acceptProposedAction()
 
     def dropEvent(self, event):
+        md = event.mimeData()
+        if md.hasFormat("application/x-terminalus-remote"):
+            event.ignore()
+            return
         if not self._cwd:
             event.ignore()
             return
-        paths = [u.toLocalFile() for u in event.mimeData().urls()]
+        paths = [u.toLocalFile() for u in md.urls()]
         paths = [p for p in paths if p]
         if not paths:
             event.ignore()
@@ -434,6 +456,42 @@ class FileManagerWidget(QWidget):
                 self.goto(self._cwd)
 
         async_call(task, done, self._on_op_error)
+
+    def _drag_mime_data(self, indexes):
+        rows = sorted({idx.row() for idx in indexes})
+        entries = [self._entries[r] for r in rows if r < len(self._entries)]
+        md = QMimeData()
+        if not entries or not self._cwd:
+            return md
+        self._cleanup_drag_tmp()
+        tmp = tempfile.mkdtemp(prefix="terminalus-drag-")
+        self._drag_tmp = tmp
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        urls = []
+        try:
+            for e in entries:
+                remote = f"{self._conn.target()}:{self._cwd.rstrip('/')}/{e['name']}"
+                local = os.path.join(tmp, _safe_local_name(e["name"]))
+                args = ["-r", remote, local] if e["kind"] == "d" else [remote, local]
+                try:
+                    rc, _out, _err = exec_scp(self._conn, args, timeout=600)
+                except Exception:
+                    rc = 1
+                if rc == 0:
+                    urls.append(QUrl.fromLocalFile(local))
+        finally:
+            QApplication.restoreOverrideCursor()
+        if urls:
+            md.setUrls(urls)
+            md.setData("application/x-terminalus-remote", b"1")
+        return md
+
+    def _cleanup_drag_tmp(self):
+        tmp = getattr(self, "_drag_tmp", None)
+        if not tmp:
+            return
+        self._drag_tmp = None
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 class FileEditorDialog(QDialog):
