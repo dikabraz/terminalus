@@ -1,6 +1,7 @@
 import threading
 
 from PySide6.QtCore import QThread, Signal
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -43,6 +44,31 @@ def _fmt_uptime(seconds: float) -> str:
     if h:
         return f"{h} ч {m} мин"
     return f"{m} мин"
+
+
+_BAR_QSS = (
+    "QProgressBar {"
+    " border: 1px solid #45475a;"
+    " border-radius: 3px;"
+    " background: #313244; }"
+    " QProgressBar::chunk {"
+    " background-color: %s; }"
+    " QProgressBar::chunk {"
+    " border-radius: 2px; }"
+)
+
+
+def _load_color(pct: float) -> QColor:
+    """Зелёный на малой загрузке, красный на большой, промежуточная шкала."""
+    pct = max(0.0, min(100.0, pct))
+    if pct <= 10.0:
+        t = 0.0
+    elif pct >= 80.0:
+        t = 1.0
+    else:
+        t = (pct - 10.0) / 70.0
+    hue = 120.0 * (1.0 - t)  # 120° зелёный -> 0° красный
+    return QColor.fromHsvF(hue / 360.0, 0.72, 0.90)
 
 
 def parse_stats(text: str, prev_cpu):
@@ -172,11 +198,17 @@ class StatusStrip(QStatusBar):
 
     def _bar(self) -> QProgressBar:
         bar = QProgressBar()
-        bar.setFixedWidth(64)
-        bar.setMaximumHeight(10)
+        bar.setFixedWidth(72)
+        bar.setMaximumHeight(12)
         bar.setTextVisible(False)
         bar.setRange(0, 100)
+        bar.setStyleSheet(_BAR_QSS % "#a6e3a1")
         return bar
+
+    def _set_bar(self, bar: QProgressBar, pct: float):
+        pct = max(0.0, min(100.0, pct))
+        bar.setValue(int(round(pct)))
+        bar.setStyleSheet(_BAR_QSS % _load_color(pct).name())
 
     def _separator(self) -> QFrame:
         line = QFrame()
@@ -187,7 +219,7 @@ class StatusStrip(QStatusBar):
 
     def _reset(self):
         for bar in (self.cpu_bar, self.ram_bar, self.disk_bar):
-            bar.setValue(0)
+            self._set_bar(bar, 0)
         self.cpu_text.setText("—")
         self.ram_text.setText("—")
         self.disk_text.setText("—")
@@ -210,10 +242,10 @@ class StatusStrip(QStatusBar):
 
         cpu = sample.get("cpu")
         if cpu is None:
-            self.cpu_bar.setValue(0)
+            self._set_bar(self.cpu_bar, 0)
             self.cpu_text.setText("—")
         else:
-            self.cpu_bar.setValue(int(round(cpu)))
+            self._set_bar(self.cpu_bar, cpu)
             self.cpu_text.setText(f"{cpu:.0f}%")
 
         mem = sample.get("mem")
@@ -221,14 +253,14 @@ class StatusStrip(QStatusBar):
             total, avail = mem
             used = max(0, total - avail)
             pct = 100.0 * used / total if total else 0.0
-            self.ram_bar.setValue(int(round(pct)))
+            self._set_bar(self.ram_bar, pct)
             self.ram_text.setText(f"{_fmt_kb(used)} / {_fmt_kb(total)} ({pct:.0f}%)")
 
         disk = sample.get("disk")
         if disk:
             total, used = disk
             pct = 100.0 * used / total if total else 0.0
-            self.disk_bar.setValue(int(round(pct)))
+            self._set_bar(self.disk_bar, pct)
             self.disk_text.setText(f"{_fmt_kb(used)} / {_fmt_kb(total)} ({pct:.0f}%)")
 
         load = sample.get("load")

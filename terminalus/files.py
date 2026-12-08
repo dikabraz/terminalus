@@ -77,6 +77,16 @@ def _human_size(size: int) -> str:
     return f"{v:.1f} ГБ"
 
 
+def _safe_local_name(name: str) -> str:
+    """Только последний компонент пути: обратный слэш или / из удалённого
+    имени не должны стать переходом по каталогам при сохранении локально."""
+    base = name.replace(chr(92), "/").rsplit("/", 1)[-1]
+    base = base.rstrip(". ")
+    if base in ("", ".", ".."):
+        base = "download"
+    return base
+
+
 class FileManagerWidget(QWidget):
     def __init__(self, conn: Connection, parent=None):
         super().__init__(parent)
@@ -114,6 +124,7 @@ class FileManagerWidget(QWidget):
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setAlternatingRowColors(True)
+        self.table.setDragDropMode(QAbstractItemView.DragDropMode.NoDragDrop)
         self.table.doubleClicked.connect(self._activate)
         header = self.table.horizontalHeader()
         for col in range(3):
@@ -145,6 +156,8 @@ class FileManagerWidget(QWidget):
         self.status_label = QLabel("")
         self.status_label.setWordWrap(True)
         layout.addWidget(self.status_label)
+
+        self.setAcceptDrops(True)
 
     def _mark_user_sized(self, *_args):
         self._user_sized = True
@@ -333,8 +346,8 @@ class FileManagerWidget(QWidget):
         for entry in entries:
             q = shlex.quote(entry["name"])
             if entry["kind"] == "d":
-                name = entry["name"]
-                lines.append(f"rmdir -- {q} 2>/dev/null || echo 'ERR::{name}: не пуста'")
+                msg = shlex.quote("ERR::" + entry["name"] + ": не пуста")
+                lines.append(f"rmdir -- {q} 2>/dev/null || echo {msg}")
             else:
                 lines.append(f"rm -f -- {q}")
         self._run_script("\n".join(lines) + "\n", "Удалено")
@@ -348,8 +361,8 @@ class FileManagerWidget(QWidget):
         target = QFileDialog.getExistingDirectory(self, "Куда сохранить", default_dir)
         if not target:
             return
-        local = os.path.join(target, entry["name"])
-        remote = f"{self._conn.target()}:{os.path.join(self._cwd, entry['name'])}"
+        local = os.path.join(target, _safe_local_name(entry["name"]))
+        remote = f"{self._conn.target()}:{self._cwd.rstrip('/')}/{entry['name']}"
 
         def task():
             rc, out, err = exec_scp(self._conn, [remote, local], timeout=300)
@@ -377,6 +390,50 @@ class FileManagerWidget(QWidget):
                 raise RuntimeError(_err_text(err, out))
 
         async_call(task, lambda: self.goto(self._cwd), self._on_op_error)
+
+    def dragEnterEvent(self, event):
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+
+    def dragMoveEvent(self, event):
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+
+    def dropEvent(self, event):
+        if not self._cwd:
+            event.ignore()
+            return
+        paths = [u.toLocalFile() for u in event.mimeData().urls()]
+        paths = [p for p in paths if p]
+        if not paths:
+            event.ignore()
+            return
+        event.acceptProposedAction()
+        self._upload_paths(paths)
+
+    def _upload_paths(self, paths):
+        remote_dir = f"{self._conn.target()}:{self._cwd.rstrip('/')}/"
+        self.status_label.setText(f"Загрузка {len(paths)} объект(ов)…")
+
+        def task():
+            errors = []
+            for p in paths:
+                args = ["-r"] if os.path.isdir(p) else []
+                args += [p, remote_dir]
+                rc, out, err = exec_scp(self._conn, args, timeout=600)
+                if rc != 0:
+                    errors.append(f"{os.path.basename(p) or p}: {_err_text(err, out)}")
+            return errors
+
+        def done(errors):
+            if errors:
+                self.status_label.setText("; ".join(errors)[:300])
+            else:
+                self._pending_msg = "Загружено"
+            if self._cwd:
+                self.goto(self._cwd)
+
+        async_call(task, done, self._on_op_error)
 
 
 class FileEditorDialog(QDialog):
