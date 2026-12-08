@@ -4,3 +4,7 @@ __pycache__/
 packaging/src/
 packaging/pkg/
 packaging/*.pkg.tar.zst
+
+# PyInstaller
+dist/
+build/
