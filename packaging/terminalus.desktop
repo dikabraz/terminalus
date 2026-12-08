@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Terminalus
+GenericName=SSH-терминал
+Comment=Вкладки терминалов, панель подключений и файловый менеджер по SSH
+Exec=terminalus
+Icon=terminalus
+Terminal=false
+Categories=Network;System;TerminalEmulator;
+StartupNotify=true

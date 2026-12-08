@@ -1,0 +1,26 @@
+pkgname=terminalus
+pkgver=0.2.0
+pkgrel=6
+pkgdesc="GUI SSH-клиент: вкладки терминалов, панель подключений, файловый менеджер и строка статуса сервера"
+arch=('any')
+url="https://github.com/roman/terminalus"
+license=('MIT')
+depends=('python' 'python-pyte' 'pyside6' 'sshpass' 'openssh')
+options=('!emptydirs')
+
+package() {
+    local src="$startdir/../terminalus"
+    local pylib
+    pylib=$(python -c "import sysconfig; print(sysconfig.get_paths()['purelib'])")
+
+    install -d "$pkgdir$pylib/terminalus"
+    install -m644 "$src"/*.py "$pkgdir$pylib/terminalus/"
+
+    install -Dm755 "$startdir/terminalus-launcher" "$pkgdir/usr/bin/terminalus"
+    install -Dm644 "$startdir/terminalus.desktop" \
+        "$pkgdir/usr/share/applications/terminalus.desktop"
+    install -Dm644 "$startdir/terminalus.svg" \
+        "$pkgdir/usr/share/icons/hicolor/scalable/apps/terminalus.svg"
+    install -Dm644 "$startdir/../LICENSE" \
+        "$pkgdir/usr/share/licenses/terminalus/LICENSE" 2>/dev/null || true
+}
