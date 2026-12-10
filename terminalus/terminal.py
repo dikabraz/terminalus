@@ -64,6 +64,11 @@ _CONTROL_KEYS = {
     Qt.Key.Key_End, Qt.Key.Key_PageUp, Qt.Key.Key_PageDown,
 }
 
+_SHIFT_ARROWS = {
+    Qt.Key.Key_Up: b"\x1b[1;2A", Qt.Key.Key_Down: b"\x1b[1;2B",
+    Qt.Key.Key_Right: b"\x1b[1;2C", Qt.Key.Key_Left: b"\x1b[1;2D",
+}
+
 _SPECIAL_KEYS = {
     Qt.Key.Key_Up: b"\x1b[A", Qt.Key.Key_Down: b"\x1b[B",
     Qt.Key.Key_Right: b"\x1b[C", Qt.Key.Key_Left: b"\x1b[D",
@@ -519,9 +524,12 @@ class TerminalWidget(QWidget):
         elif alt and text:
             data = b"\x1b" + text.encode("utf-8")
         else:
-            data = _SPECIAL_KEYS.get(key)
-            if data is None and ctrl and key == Qt.Key.Key_Space:
-                data = b"\x00"
+            if shift and not ctrl and not alt and key in _SHIFT_ARROWS:
+                data = _SHIFT_ARROWS[key]
+            else:
+                data = _SPECIAL_KEYS.get(key)
+                if data is None and ctrl and key == Qt.Key.Key_Space:
+                    data = b"\x00"
         if data is not None:
             self._send(data)
         else:

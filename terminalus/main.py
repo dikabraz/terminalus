@@ -123,6 +123,7 @@ class MainWindow(QMainWindow):
         title = conn.alias or conn.target()
         index = self.tabs.addTab(widget, title)
         self.tabs.setCurrentIndex(index)
+        widget.setFocus()
 
     def _on_disconnected(self, widget, reason: str):
         index = self.tabs.indexOf(widget)
