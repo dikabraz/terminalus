@@ -1,6 +1,6 @@
 pkgname=terminalus
 pkgver=0.2.0
-pkgrel=8
+pkgrel=10
 pkgdesc="GUI SSH-клиент: вкладки терминалов, панель подключений, файловый менеджер и строка статуса сервера"
 arch=('any')
 url="https://github.com/roman/terminalus"

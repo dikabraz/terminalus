@@ -98,6 +98,11 @@ class _TerminalView(QPlainTextEdit):
         super().__init__(parent)
         self.term = None
 
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self.term is not None:
+            self.term._update_grid()
+
     def paintEvent(self, event):
         super().paintEvent(event)
         term = self.term
@@ -318,9 +323,9 @@ class TerminalWidget(QWidget):
         except OSError:
             pass
 
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        self._update_grid()
+    def focusNextPrevChild(self, next: bool) -> bool:
+        # Tab/Backtab must go to the remote app, not move focus away
+        return False
 
     def _update_grid(self):
         if self._screen is None:
@@ -486,8 +491,8 @@ class TerminalWidget(QWidget):
             data = b"\r"
         elif key == Qt.Key.Key_Backspace:
             data = b"\x08" if ctrl else b"\x7f"
-        elif key == Qt.Key.Key_Tab:
-            data = b"\x1b[Z" if shift else b"\t"
+        elif key in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab):
+            data = b"\x1b[Z" if shift or key == Qt.Key.Key_Backtab else b"\t"
         elif key == Qt.Key.Key_Escape:
             data = b"\x1b"
         elif alt and text:

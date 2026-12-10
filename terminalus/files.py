@@ -364,8 +364,8 @@ class FileManagerWidget(QWidget):
         for entry in entries:
             q = shlex.quote(entry["name"])
             if entry["kind"] == "d":
-                msg = shlex.quote("ERR::" + entry["name"] + ": не пуста")
-                lines.append(f"rmdir -- {q} 2>/dev/null || echo {msg}")
+                msg = shlex.quote("ERR::" + entry["name"] + ": не удалось удалить")
+                lines.append(f"rm -rf -- {q} 2>/dev/null || echo {msg}")
             else:
                 lines.append(f"rm -f -- {q}")
         self._run_script("\n".join(lines) + "\n", "Удалено")
