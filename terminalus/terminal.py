@@ -170,6 +170,7 @@ class TerminalWidget(QWidget):
         self._caret_on = True
         self._caret_x = 0
         self._caret_y = 0
+        self._screen_is_full = False
         self._caret_timer = QTimer(self)
         self._caret_timer.setInterval(530)
         self._caret_timer.timeout.connect(self._blink)
@@ -334,7 +335,8 @@ class TerminalWidget(QWidget):
         margin = int(self._edit.document().documentMargin())
         width = max(20, (self._edit.viewport().width() - 2 * margin)
                     // fm.horizontalAdvance("0"))
-        height = max(4, self._edit.viewport().height() // fm.height())
+        height = max(4, (self._edit.viewport().height() - 2 * margin)
+                       // fm.height())
         if width == self._cols and height == self._rows:
             return
         self._cols, self._rows = width, height
@@ -442,8 +444,27 @@ class TerminalWidget(QWidget):
                 cursor.insertText("\n")
             self._insert_line(cursor, screen.buffer[y])
 
-        if at_bottom:
+        # A full-screen TUI (nano, htop, ...) owns the view: pin it to the
+        # bottom so scrollback can't be dragged away while it runs.
+        self._screen_is_full = self._screen_is_tui(screen)
+
+        if at_bottom or self._screen_is_full:
             vbar.setValue(vbar.maximum())
+
+    def _screen_is_tui(self, screen) -> bool:
+        # TUIs (nano, htop, ...) draw highlighted/status rows (reverse video)
+        # and keep the cursor off the last row; a bare shell has no reverse
+        # video and its cursor sits on the prompt row. Only judge the current
+        # screen — scrollback may predate the TUI.
+        reverse = 0
+        for y in range(screen.lines):
+            line = screen.buffer.get(y)
+            if not line:
+                continue
+            for ch in line.values():
+                if ch.reverse:
+                    reverse += 1
+        return reverse > 0 and screen.cursor.y < screen.lines - 1
 
     def _send(self, data: bytes):
         if self._fd is None:
